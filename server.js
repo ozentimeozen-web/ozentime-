@@ -1,0 +1,17 @@
+#!/usr/bin/env node
+"use strict";
+// Ozentime local command-center API. Bound to localhost only.
+const http=require('http'),fs=require('fs'),path=require('path'),{spawn}=require('child_process');
+const ROOT=__dirname, PIPELINE=path.join(ROOT,'ozentime_feedback_pipeline.js'), OUT=path.join(ROOT,'output');
+const PORT=8787; fs.mkdirSync(OUT,{recursive:true});
+function records(){return fs.readdirSync(OUT).filter(f=>f.endsWith('.json')).map(f=>{try{return JSON.parse(fs.readFileSync(path.join(OUT,f),'utf8'))}catch{return null}}).filter(Boolean).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));}
+function send(res,status,obj,origin=''){const allowed=(origin==='null'||origin==='http://127.0.0.1:8787'||origin==='http://localhost:8787')?origin:'http://127.0.0.1:8787';res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Access-Control-Allow-Origin':allowed,'Access-Control-Allow-Methods':'GET,POST,PATCH,OPTIONS','Access-Control-Allow-Headers':'Content-Type'});res.end(JSON.stringify(obj));}
+function body(req){return new Promise((resolve,reject)=>{let s='';req.on('data',c=>{s+=c;if(s.length>100000)reject(new Error('Request too large'))});req.on('end',()=>{try{resolve(s?JSON.parse(s):{})}catch{reject(new Error('Invalid JSON'))}});req.on('error',reject)});}
+const server=http.createServer(async(req,res)=>{const origin=req.headers.origin||'';if(req.method==='OPTIONS'){res.writeHead(204,{'Access-Control-Allow-Origin':origin==='null'||origin==='http://127.0.0.1:8787'||origin==='http://localhost:8787'?origin:'http://127.0.0.1:8787','Access-Control-Allow-Methods':'GET,POST,PATCH,OPTIONS','Access-Control-Allow-Headers':'Content-Type'});return res.end();}
+try{if((req.url==='/'||req.url==='/index.html')&&req.method==='GET'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end(fs.readFileSync(path.join(ROOT,'ozentime_command_center.html')));}
+if(req.url==='/api/feedback'&&req.method==='GET')return send(res,200,records(),origin);
+if(req.url==='/api/feedback'&&req.method==='POST'){const input=await body(req);const child=spawn(process.execPath,[PIPELINE],{cwd:ROOT,env:{...process.env,OZENTIME_OUTPUT_DIR:OUT}});let stderr='';child.stderr.on('data',d=>stderr+=d);child.stdin.write(JSON.stringify(input));child.stdin.end();child.on('close',code=>{if(code!==0)return send(res,400,{error:stderr||'Pipeline rejected input'});const list=records();return send(res,201,list[0]||{success:true},origin);});return;}
+const match=req.url.match(/^\/api\/feedback\/([^/]+)$/);if(match&&req.method==='PATCH'){const id=decodeURIComponent(match[1]),data=await body(req),file=path.join(OUT,id+'.json');if(!fs.existsSync(file))return send(res,404,{error:'Feedback not found'},origin);const rec=JSON.parse(fs.readFileSync(file,'utf8'));if(typeof data.reply==='string')rec.reply=data.reply.slice(0,10000);if(['new','received','reviewing','replied'].includes(data.status))rec.status=data.status;if(typeof data.publicDisplay==='boolean')rec.publicDisplay=data.publicDisplay;fs.writeFileSync(file,JSON.stringify(rec,null,2),{encoding:'utf8',mode:0o600});return send(res,200,rec,origin);}
+return send(res,404,{error:'Not found'},origin);
+}catch(e){send(res,500,{error:e.message,},origin);}});
+server.listen(PORT,'127.0.0.1',()=>console.log(`Ozentime local pipeline API running at http://127.0.0.1:${PORT}\nOpen that URL for the command page. Keep this terminal running.`));
